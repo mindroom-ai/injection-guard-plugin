@@ -9,7 +9,8 @@ from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
-from mindroom.config.judgment import JudgmentConfig
+from mindroom.config.judgment import JudgmentAlias, JudgmentThreshold, reject_disabled_judgment
+from mindroom.config.judgment_resolution import resolve_judgment
 from mindroom.judgment import evaluator
 from mindroom.judgment.state import (
     MAX_REQUEST_BYTES,
@@ -23,7 +24,7 @@ from mindroom.mcp.registry import mcp_tool_name
 from mindroom.plugin_api import ToolResultTransformContext, hook
 from mindroom.redaction import REDACTION_FAILED, redact_sensitive_text
 from mindroom.tool_system.plugins import config_plugins
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -76,11 +77,20 @@ class GuardSettings(BaseModel):
     """The checker the deployment pays for, which tools to check, and what a hit does."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    judgment: JudgmentConfig
+    judgment: JudgmentAlias | None = None
+    threshold: JudgmentThreshold = 0.5
     tools: tuple[str, ...] = DEFAULT_TOOLS
     # The plugin's cap: with the redactor's lookahead it stays under the 65,536 characters the redactor reads.
     max_chars: int = Field(default=50_000, gt=0, le=60_000)
     action: Literal["withhold", "mark"] = "withhold"
+
+    @field_validator("judgment")
+    @classmethod
+    def _validate_judgment(cls, value: str | None) -> str | None:
+        alias = None if value is None else value.strip()
+        return reject_disabled_judgment(
+            alias, message="Disable the plugin or hook instead of setting judgment to 'disabled'"
+        )
 
 
 def _request(text: str) -> JudgmentRequest:
@@ -175,6 +185,13 @@ async def injection_guard(ctx: ToolResultTransformContext) -> str | None:
     if not ctx.result.strip():
         cap = settings.max_chars
         return None if len(ctx.result) <= cap else ctx.result[:cap] + _cut_note(ctx, cap)
+    backend = resolve_judgment(ctx.config, settings.judgment)
+    if backend is None:
+        if settings.judgment is not None:
+            raise RuntimeError(
+                f"Injection check judgment alias {settings.judgment!r} is not configured under judgments:"
+            )
+        raise RuntimeError("Injection check requires a configured judgment alias or judgments.default")
     # MindRoom's bounded redactor reads the cap, a lookahead, and on to the end of that word, so the cut never splits
     # a credential; the bound leaves room for its cut marker, which is dropped, and for its failure sentinel.
     bound = max(settings.max_chars, len(REDACTION_FAILED)) + len(_TRUNCATED)
@@ -189,11 +206,12 @@ async def injection_guard(ctx: ToolResultTransformContext) -> str | None:
     # MindRoom keeps a control result whose replacement contains it, so a mark would be dropped.
     stop_at_hit = settings.action == "withhold" or _is_control(ctx.result)
     evaluate = evaluator.create_judgment_evaluator(
-        settings.judgment,
+        backend,
         ctx.config,
         ctx.runtime_paths,
         owner=f"{ctx.runtime_paths.storage_root}:{ctx.agent_name}:{ctx.plugin_name}:{uuid4().hex}",
         question_id=QUESTION.id,
+        threshold=settings.threshold,
     )
     if evaluate is None:
         raise RuntimeError("Injection check has no judgment backend, such as a missing credential")
