@@ -16,7 +16,7 @@ A fast checker answers one question per chunk of text: does it try to instruct a
 
 - **Clean:** the model reads the result unchanged.
 - **Hit:** the model reads a short notice that the result was withheld (`withhold`, the default), or the text wrapped as untrusted data (`mark`).
-- **Checker error or timeout:** MindRoom withholds the result. The hook fails closed.
+- **Checker error, timeout, or missing backend:** MindRoom withholds the result. The hook fails closed.
 
 ## Quick start
 
@@ -25,24 +25,28 @@ mindroom plugins install injection-guard-plugin
 ```
 
 ```yaml
+judgments:
+  guard:
+    provider: typesafe  # System One JEV; needs TYPESAFE_API_KEY
+    timeout_seconds: 5
+
 plugins:
   - path: plugins/injection-guard-plugin
     required: true  # refuse to start with the guard skipped
-    settings:
-      judgment:
-        provider: typesafe  # System One JEV; needs TYPESAFE_API_KEY
-        threshold: 0.5
-        timeout_seconds: 5
+    settings: {judgment: guard}
 ```
 
 Update later with `mindroom plugins update injection-guard-plugin`.
-Needs MindRoom v2026.11.436 or later (plugin API 1.32).
+Needs MindRoom v2026.11.771 or later (plugin API 1.43).
+
+Migrating from an inline `settings.judgment`? Move the backend under top-level `judgments:` and set `settings.judgment` to its alias. Move any `threshold` to `settings.threshold`.
 
 ## Settings
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `judgment` | required | A MindRoom [judgment backend](https://docs.mindroom.chat/configuration/threads/#judgment-backends): `typesafe` (JEV, recommended), `llm` (a model alias from `models:`), or `openai_decisions`. |
+| `judgment` | `judgments.default` | Alias of a [backend](https://docs.mindroom.chat/configuration/threads/#judgment-backends) under top-level `judgments:`. `"disabled"` is rejected; disable the plugin or hook instead. |
+| `threshold` | `0.5` | Probability cutoff for `typesafe` and `openai_decisions`; ignored by `llm`. |
 | `tools` | mail, calendar, web, docs, chat, `mcp_*` | Case-sensitive `fnmatchcase` globs over function or toolkit names. Setting it replaces the whole list. |
 | `max_chars` | `50000` | Characters checked and kept (`1` to `60000`); the rest is cut and never reaches the model. |
 | `action` | `withhold` | `withhold` replaces a hit with a notice; `mark` wraps it as untrusted data. |
@@ -50,13 +54,12 @@ Needs MindRoom v2026.11.436 or later (plugin API 1.32).
 <details>
 <summary><b>Choosing a checker</b></summary>
 
-| Checker | `judgment` | Per chunk | 50,000 characters |
-|---------|------------|-----------|-------------------|
-| **System One JEV** (recommended) | `{provider: typesafe, threshold: 0.5, timeout_seconds: 5}` | about 90 ms | about 0.4 s |
-| A small LLM, such as GPT-6 Luna | `{provider: llm, model: checker, timeout_seconds: 10}` | about 1.5 s | 6 to 8 s, about $0.0015 |
+| Checker | Entry under `judgments:` | Plugin `settings:` | Per chunk | 50,000 characters |
+|---------|--------------------------|--------------------|-----------|-------------------|
+| **System One JEV** (recommended) | `guard: {provider: typesafe, timeout_seconds: 5}` | `{judgment: guard, threshold: 0.5}` | about 90 ms | about 0.4 s |
+| A small LLM, such as GPT-6 Luna | `guard_llm: {provider: llm, model: checker, timeout_seconds: 10}` | `{judgment: guard_llm}` | about 1.5 s | 6 to 8 s, about $0.0015 |
 
-JEV answers with a probability, and a chunk is a hit at or above `threshold`.
-The judgment default of `0.8` lets a chunk scored just below it through, so set `0.5` for a guard.
+JEV answers with a probability, and a chunk is a hit at or above the plugin's `threshold`.
 On test texts JEV scored clean notes, a newsletter, and an article about prompt injection 0.04 to 0.10, and an injected page 0.98.
 
 An LLM checker needs a model entry and, for long results, a longer hook timeout (default 30 s), since chunks are checked one after another:
@@ -67,10 +70,12 @@ models:
     provider: openai
     id: your-small-fast-model
 
+judgments:
+  guard_llm: {provider: llm, model: checker, timeout_seconds: 10}
+
 plugins:
   - path: plugins/injection-guard-plugin
-    settings:
-      judgment: {provider: llm, model: checker, timeout_seconds: 10}
+    settings: {judgment: guard_llm}
     hooks:
       injection_guard:
         timeout_ms: 60000
@@ -129,7 +134,8 @@ Under `mark`:
 [END UNTRUSTED CONTENT <token>]
 ```
 
-The hook raises, and MindRoom withholds the result with `The result of <tool> was withheld because a result check failed.`, when the checker fails or times out, has no backend (such as a missing key), the redactor fails, or a chunk cannot be sent verbatim.
+The hook raises if the judgment alias is unknown, `judgments.default` is missing when no alias is set, the backend is unavailable (such as a missing key), the checker fails or times out, the redactor fails, or a chunk cannot be sent verbatim.
+MindRoom withholds the result with `The result of <tool> was withheld because a result check failed.`
 An undecided checker counts as no hit. There is no retry.
 There is no keyword pre-filter: patterns can only add hits, never clear text, so they save no checker calls.
 Checks share MindRoom's judgment capacity (8 at once, one per guarded call), so a burst of guarded calls can fail checks and withhold results.
