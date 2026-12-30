@@ -21,9 +21,8 @@ from mindroom.judgment.state import (
 )
 from mindroom.mcp.config import resolved_mcp_tool_prefix
 from mindroom.mcp.registry import mcp_tool_name
-from mindroom.plugin_api import ToolResultTransformContext, hook
-from mindroom.redaction import REDACTION_FAILED, redact_sensitive_text
-from mindroom.tool_system.plugins import config_plugins
+from mindroom.plugin_api import ToolResultTransformContext, config_plugins, hook, redact_sensitive_text
+from mindroom.redaction import REDACTION_FAILED
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 if TYPE_CHECKING:
