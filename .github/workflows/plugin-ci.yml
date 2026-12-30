@@ -15,11 +15,16 @@ concurrency:
 
 jobs:
   compatibility:
+    strategy:
+      fail-fast: false
+      matrix:
+        mindroom_ref: [v2026.11.771, v2026.12.788]
     permissions:
       contents: read
     uses: mindroom-ai/mindroom/.github/workflows/plugin-ci.yml@v2026.11.771
     with:
       plugin_repository: ${{ github.repository }}
       plugin_ref: ${{ github.sha }}
-      artifact_name: injection-guard-plugin
+      mindroom_ref: ${{ matrix.mindroom_ref }}
+      artifact_name: injection-guard-plugin-${{ matrix.mindroom_ref }}
       require_tests: true
